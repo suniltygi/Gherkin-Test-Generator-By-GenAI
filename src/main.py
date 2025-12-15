@@ -95,7 +95,8 @@ async def process_url(url: str, headless: bool = True) -> str:
     except Exception as e:
         print(f"Error with OpenAI API: {e}")
         print("Using fallback scenario generation...")
-        generator = GherkinGenerator(allow_fallback=True)
+        # Create a generator without API key for fallback
+        generator = GherkinGenerator(api_key=None, allow_fallback=True)
         gherkin_content = generator._generate_fallback_scenarios(detections)
     
     # Step 7: Save output
@@ -160,7 +161,15 @@ Examples:
         print(f"\n✓ Complete! Feature file saved to: {filepath}")
         return 0
     except KeyboardInterrupt:
-        print("\n\nInterrupted by user")
+        print("\n\n⚠ Interrupted by user - cleaning up...")
+        # Give a moment for cleanup
+        try:
+            asyncio.run(asyncio.sleep(0.5))
+        except:
+            pass
+        return 1
+    except asyncio.TimeoutError:
+        print("\n\n⚠ Operation timed out")
         return 1
     except Exception as e:
         print(f"\n✗ Error: {e}", file=sys.stderr)

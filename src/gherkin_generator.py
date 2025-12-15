@@ -28,7 +28,18 @@ class GherkinGenerator:
         
         self.model = model or os.getenv("OPENAI_MODEL", "gpt-4")
         if self.api_key:
-            self.client = OpenAI(api_key=self.api_key)
+            try:
+                # Initialize OpenAI client with explicit configuration
+                self.client = OpenAI(
+                    api_key=self.api_key,
+                    timeout=60.0,
+                    max_retries=2
+                )
+            except Exception as e:
+                print(f"Warning: Failed to initialize OpenAI client: {e}")
+                if not allow_fallback:
+                    raise
+                self.client = None
         else:
             self.client = None
     

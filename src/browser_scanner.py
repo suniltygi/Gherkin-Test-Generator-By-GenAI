@@ -28,11 +28,30 @@ class BrowserScanner:
         return self
     
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        """Async context manager exit."""
-        if self.browser:
-            await self.browser.close()
-        if hasattr(self, 'playwright'):
-            await self.playwright.stop()
+        """Async context manager exit with proper cleanup."""
+        try:
+            if self.page:
+                try:
+                    await self.page.close()
+                except:
+                    pass
+            if self.context:
+                try:
+                    await self.context.close()
+                except:
+                    pass
+            if self.browser:
+                try:
+                    await self.browser.close()
+                except:
+                    pass
+            if hasattr(self, 'playwright'):
+                try:
+                    await self.playwright.stop()
+                except:
+                    pass
+        except Exception:
+            pass  # Ignore cleanup errors
     
     async def scan_page(self, url: str) -> Dict[str, Any]:
         """
@@ -65,7 +84,7 @@ class BrowserScanner:
         return {
             "html": await self.page.content(),
             "url": self.page.url,
-            "viewport": await self.page.viewport_size(),
+            "viewport": self.page.viewport_size,
         }
     
     async def detect_hoverable_elements(self) -> List[Dict[str, Any]]:
@@ -267,6 +286,7 @@ class BrowserScanner:
     async def detect_popups(self) -> List[Dict[str, Any]]:
         """
         Detect popup triggers and analyze popup behavior.
+        Uses shorter timeouts to avoid hanging.
         
         Returns:
             List of popup-related information
@@ -274,95 +294,174 @@ class BrowserScanner:
         popup_info = []
         
         # Find elements that might trigger popups
-        popup_triggers = await self.page.evaluate("""
-            () => {
-                const triggers = [];
-                const allElements = document.querySelectorAll('*');
-                
-                allElements.forEach(el => {
-                    const hasPopup = el.getAttribute('data-toggle') === 'modal' ||
-                                   el.getAttribute('data-target')?.includes('modal') ||
-                                   el.classList.toString().toLowerCase().includes('modal') ||
-                                   el.classList.toString().toLowerCase().includes('popup') ||
-                                   el.classList.toString().toLowerCase().includes('dialog') ||
-                                   el.getAttribute('aria-haspopup') === 'true' ||
-                                   el.getAttribute('aria-haspopup') === 'dialog';
-                    
-                    if (hasPopup) {
-                        const rect = el.getBoundingClientRect();
-                        if (rect.width > 0 && rect.height > 0) {
-                            triggers.push({
-                                tag: el.tagName.toLowerCase(),
-                                id: el.id || '',
-                                classes: Array.from(el.classList),
-                                text: el.textContent?.trim().substring(0, 100) || '',
-                                attributes: {
-                                    'data-toggle': el.getAttribute('data-toggle') || '',
-                                    'data-target': el.getAttribute('data-target') || '',
-                                    'aria-haspopup': el.getAttribute('aria-haspopup') || '',
-                                },
-                                position: {
-                                    x: rect.left,
-                                    y: rect.top,
-                                    width: rect.width,
-                                    height: rect.height
-                                },
-                                selector: el.id ? `#${el.id}` : 
-                                         el.className ? `.${Array.from(el.classList)[0]}` : 
-                                         el.tagName.toLowerCase()
-                            });
-                        }
+        try:
+            popup_triggers = await asyncio.wait_for(
+                self.page.evaluate("""
+                    () => {
+                        const triggers = [];
+                        const allElements = document.querySelectorAll('*');
+                        
+                        allElements.forEach(el => {
+                            const hasPopup = el.getAttribute('data-toggle') === 'modal' ||
+                                           el.getAttribute('data-target')?.includes('modal') ||
+                                           el.classList.toString().toLowerCase().includes('modal') ||
+                                           el.classList.toString().toLowerCase().includes('popup') ||
+                                           el.classList.toString().toLowerCase().includes('dialog') ||
+                                           el.getAttribute('aria-haspopup') === 'true' ||
+                                           el.getAttribute('aria-haspopup') === 'dialog';
+                            
+                            if (hasPopup) {
+                                const rect = el.getBoundingClientRect();
+                                if (rect.width > 0 && rect.height > 0) {
+                                    triggers.push({
+                                        tag: el.tagName.toLowerCase(),
+                                        id: el.id || '',
+                                        classes: Array.from(el.classList),
+                                        text: el.textContent?.trim().substring(0, 100) || '',
+                                        attributes: {
+                                            'data-toggle': el.getAttribute('data-toggle') || '',
+                                            'data-target': el.getAttribute('data-target') || '',
+                                            'aria-haspopup': el.getAttribute('aria-haspopup') || '',
+                                        },
+                                        position: {
+                                            x: rect.left,
+                                            y: rect.top,
+                                            width: rect.width,
+                                            height: rect.height
+                                        },
+                                        selector: el.id ? `#${el.id}` : 
+                                                 el.className ? `.${Array.from(el.classList)[0]}` : 
+                                                 el.tagName.toLowerCase()
+                                    });
+                                }
+                            }
+                        });
+                        
+                        return triggers;
                     }
-                });
-                
-                return triggers;
-            }
-        """)
+                """),
+                timeout=5.0  # 5 second timeout for evaluation
+            )
+        except asyncio.TimeoutError:
+            print("Timeout detecting popup triggers, skipping...")
+            return []
+        except Exception as e:
+            print(f"Error detecting popup triggers: {e}")
+            return []
+        
+        if not popup_triggers:
+            return []
         
         # Test each trigger by clicking and checking for modals
-        for trigger in popup_triggers[:5]:  # Limit to 5 to avoid too many
+        # Use shorter timeout per trigger
+        for i, trigger in enumerate(popup_triggers[:3], 1):  # Limit to 3 to avoid too many
             try:
-                before_state = await self._check_for_modals()
+                print(f"  Testing popup trigger {i}/{min(3, len(popup_triggers))}...")
                 
-                selector = trigger.get('selector', '')
-                element = await self.page.query_selector(selector)
-                
-                if element:
-                    await element.click()
-                    await asyncio.sleep(1)  # Wait for popup to appear
+                # Use timeout for the entire popup test
+                async def test_single_popup():
+                    before_state = await self._check_for_modals()
                     
-                    after_state = await self._check_for_modals()
+                    selector = trigger.get('selector', '')
+                    if not selector:
+                        return None
                     
-                    if after_state['has_modal'] and not before_state['has_modal']:
-                        popup_info.append({
-                            "trigger": trigger,
-                            "popup_detected": True,
-                            "popup_info": after_state
-                        })
+                    # Try to find element with timeout
+                    try:
+                        element = await asyncio.wait_for(
+                            self.page.query_selector(selector),
+                            timeout=2.0
+                        )
+                    except asyncio.TimeoutError:
+                        return None
                     
-                    # Close the popup if it opened
-                    if after_state['has_modal']:
-                        # Try common close methods
-                        close_selectors = [
-                            '[aria-label="Close"]',
-                            '.close',
-                            '.modal-close',
-                            '[data-dismiss="modal"]',
-                            'button[aria-label*="close" i]'
-                        ]
-                        for close_sel in close_selectors:
-                            close_btn = await self.page.query_selector(close_sel)
-                            if close_btn:
-                                await close_btn.click()
-                                await asyncio.sleep(0.5)
-                                break
-                        else:
-                            # Press Escape as fallback
+                    if not element:
+                        return None
+                    
+                    # Click with timeout protection
+                    try:
+                        # Check if element is visible and clickable
+                        is_visible = await element.is_visible()
+                        if not is_visible:
+                            return None
+                        
+                        # Click with action timeout (3 seconds max)
+                        await asyncio.wait_for(
+                            element.click(),
+                            timeout=3.0
+                        )
+                        await asyncio.sleep(0.5)  # Wait for popup to appear
+                        
+                        after_state = await self._check_for_modals()
+                        
+                        result = None
+                        if after_state['has_modal'] and not before_state['has_modal']:
+                            result = {
+                                "trigger": trigger,
+                                "popup_detected": True,
+                                "popup_info": after_state
+                            }
+                        
+                        # Close the popup if it opened (with timeout)
+                        if after_state['has_modal']:
+                            try:
+                                close_selectors = [
+                                    '[aria-label="Close"]',
+                                    '.close',
+                                    '.modal-close',
+                                    '[data-dismiss="modal"]',
+                                    'button[aria-label*="close" i]'
+                                ]
+                                for close_sel in close_selectors:
+                                    try:
+                                        close_btn = await asyncio.wait_for(
+                                            self.page.query_selector(close_sel),
+                                            timeout=1.0
+                                        )
+                                        if close_btn:
+                                            await asyncio.wait_for(
+                                                close_btn.click(),
+                                                timeout=3.0
+                                            )
+                                            await asyncio.sleep(0.3)
+                                            break
+                                    except (asyncio.TimeoutError, Exception):
+                                        continue
+                                else:
+                                    # Press Escape as fallback
+                                    await self.page.keyboard.press("Escape")
+                                    await asyncio.sleep(0.3)
+                            except Exception:
+                                pass  # Ignore close errors
+                        
+                        return result
+                        
+                    except asyncio.TimeoutError:
+                        # If click times out, try to recover
+                        try:
                             await self.page.keyboard.press("Escape")
-                            await asyncio.sleep(0.5)
+                            await asyncio.sleep(0.3)
+                        except:
+                            pass
+                        return None
+                    except Exception as e:
+                        # If click fails, continue
+                        return None
                 
+                # Run with overall timeout
+                result = await asyncio.wait_for(
+                    test_single_popup(),
+                    timeout=10.0  # 10 second max per popup test
+                )
+                
+                if result:
+                    popup_info.append(result)
+                    
+            except asyncio.TimeoutError:
+                print(f"  Timeout testing popup trigger {i}, skipping...")
+                continue
             except Exception as e:
-                print(f"Error testing popup trigger: {e}")
+                print(f"  Error testing popup trigger {i}: {str(e)[:50]}")
                 continue
         
         return popup_info
