@@ -3,6 +3,7 @@
 import asyncio
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any
 
@@ -102,7 +103,8 @@ async def process_url(url: str, headless: bool = True) -> str:
     # Step 7: Save output
     print("Step 7: Saving output...")
     output_dir = ensure_output_dir()
-    filename = sanitize_filename(url) + ".feature"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"{sanitize_filename(url)}_{timestamp}.feature"
     filepath = output_dir / filename
     
     with open(filepath, "w", encoding="utf-8") as f:

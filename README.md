@@ -21,7 +21,7 @@ An intelligent Python tool that automatically scans websites, detects hover elem
 1. **Clone the repository:**
    ```bash
    git clone <repository-url>
-   cd GENAI-test
+   cd Gherkin-Test-Generator-By-GenAI
    ```
 
 2. **Install dependencies:**
@@ -82,7 +82,7 @@ python -m src.main https://apple.com --no-headless
 ## Project Structure
 
 ```
-GENAI-test/
+Gherkin-Test-Generator-By-GenAI/
 ├── src/
 │   ├── __init__.py
 │   ├── main.py                 # CLI entry point
